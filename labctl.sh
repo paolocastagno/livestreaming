@@ -647,7 +647,10 @@ Usage: ./labctl.sh COMMAND [ARGS]
                                Shared-link congestion by N crowd players
   rum-build [SOURCE_DIR]       Build the pinned RUM runtime image
   traffic-deploy               Copy the traffic scripts into running background/crowd devices
+  shaka-deploy                 Hot-deploy instrumented player.js & run-shaka-session.py
   rum [DURATION] [INTERVAL]    Measure every client (defaults: 60s, 500ms)
+  rum-client DURATION INTERVAL OUTPUT_CSV
+                               Measure the primary client container cgroup to OUTPUT_CSV
   rum-cgroup CGROUP DURATION INTERVAL OUTPUT
                                Measure an arbitrary host cgroup v2 path to OUTPUT (CSV)
   shell DEVICE                 Open a shell in a scenario device
@@ -1118,6 +1121,41 @@ case "${1:-help}" in
       --mount type=bind,source="$out_dir",target=/output \
       --entrypoint /usr/local/bin/rum "$RUM_IMAGE" \
       --duration "$3" --interval "$4" --cgroup "$2" --output "/output/$(basename "$5")"
+    ;;
+  rum-client)
+    need_docker
+    [[ $# -eq 4 || $# -eq 5 ]] || { echo "Usage: ./labctl.sh rum-client DURATION INTERVAL OUTPUT_CSV [CONTAINER_NAME]" >&2; exit 2; }
+    load_scenario "$(active_scenario)"
+    cid=$(client_container_id "${CLIENT_DEVICES[0]}")
+    mkdir -p "$(dirname "$4")"
+    out_dir=$(cd "$(dirname "$4")" && pwd)
+    echo "RUM output: $out_dir/$(basename "$4")"
+    name_args=()
+    if [[ -n "${5:-}" ]]; then
+      docker rm --force "$5" >/dev/null 2>&1 || true
+      name_args=(--name "$5")
+    fi
+    exec docker run --rm "${name_args[@]}" --privileged --cgroupns=host \
+      --mount type=bind,source=/sys/fs/cgroup,target=/sys/fs/cgroup \
+      --mount type=bind,source="$out_dir",target=/output \
+      --mount type=bind,source="$PROJECT_DIR/docker/rum/monitor-client.sh",target=/monitor-client.sh,readonly \
+      --entrypoint /bin/sh \
+      "$RUM_IMAGE" \
+      /monitor-client.sh "$cid" "$2" "$3" "/output/$(basename "$4")"
+    ;;
+  shaka-deploy)
+    need_docker
+    load_scenario "$(active_scenario)"
+    srv_cid=$(client_container_id server)
+    cdn_cid=$(client_container_id cdn)
+    cli_cid=$(client_container_id "${CLIENT_DEVICES[0]}")
+    docker cp "$PROJECT_DIR/docker/server/web/player.js" "$srv_cid:/srv/www/player.js"
+    docker exec "$cdn_cid" sh -c 'rm -rf /var/cache/nginx/static/* 2>/dev/null || true'
+    docker cp "$PROJECT_DIR/docker/client/run-shaka-session.py" "$cli_cid:/usr/local/bin/run-shaka-session.py"
+    docker exec "$cli_cid" chmod 0755 /usr/local/bin/run-shaka-session.py
+    docker cp "$PROJECT_DIR/docker/client/nginx.conf" "$cli_cid:/etc/nginx/nginx.conf"
+    docker exec "$cli_cid" sh -c 'nginx -t && (nginx -s reload || nginx)'
+    echo "shaka-deploy: player.js, run-shaka-session.py, and client nginx keep-alive deployed"
     ;;
   shell)
     need_docker

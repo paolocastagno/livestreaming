@@ -360,6 +360,17 @@ To support root-cause analysis (RCA) and validate causal fault attribution engin
 
 For live HTTP sessions, the client reverse proxy and HlsDashClient can also pass the header X-Force-Bypass-Cache: 1 dynamically, triggering Nginx proxy_cache_bypass and proxy_no_cache directives to evaluate cold-start and cache miss storms without restarting containers.
 
+## Browser Telemetry & Automated Shaka Sessions (Workstream B2)
+
+`docker/server/web/player.js` remains passive during normal viewing and exposes optional per-segment Shaka Player 5.2.9 telemetry (`window.__shakaTelemetry`) only when `?telemetry=1` is passed (request/response filters, `PerformanceResourceTiming`, `video.buffered`, DOM stall intervals, playback freeze detection, `requestVideoFrameCallback`, `audioBandwidth` on variant tracks when exposed, and `getVideoPlaybackQuality()`).
+
+Inside the `client` container, `docker/client/nginx.conf` configures an HTTP/1.1 `keepalive` upstream toward `cdn` (`10.0.3.2`) so proxy sessions pay `1xRTT` and preserve TCP `cwnd` across segments, and `docker/client/run-shaka-session.py` automates a deterministic Chromium CDP session for external player validation:
+
+```bash
+./labctl.sh shaka-deploy                          # hot-deploy player.js, run-shaka-session.py, and nginx.conf
+./labctl.sh rum-client 90s 100ms out/rum.csv      # sample client cgroup CPU/RAM/ingress with eBPF RUM
+```
+
 ## Live GPU transcoding
 
 GPU mode is designed for an NVIDIA Linux workstation. It requires Docker

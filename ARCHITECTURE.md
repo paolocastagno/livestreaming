@@ -396,8 +396,8 @@ runs:
 - Chromium;
 - Xvfb, Fluxbox, x11vnc, and noVNC for a browser visible from the host;
 - Shaka Player 5.2.9, served through the CDN;
-- a small nginx reverse proxy used by host and LAN browsers;
-- the end-to-end validation script.
+- a small nginx reverse proxy (`HTTP/1.1` with upstream `keepalive` toward `10.0.3.2` so proxied streams share `1xRTT` TTFB and realistic persistent-TCP congestion control) used by host and LAN browsers and headless probes;
+- the end-to-end validation script and headless CDP runner (`run-shaka-session.py`, hot-deployable alongside `player.js` via `./labctl.sh shaka-deploy`, paired with `./labctl.sh rum-client` for per-session eBPF cgroup resource sampling).
 
 Shaka Player supports both manifests through relative URLs:
 
@@ -410,7 +410,10 @@ Because the URLs are relative, loading the application through the CDN keeps
 all media requests on the CDN path. The player can run in automatic ABR mode or
 lock a specific quality. Its local UI displays the selected resolution,
 declared media bitrate, estimated bandwidth, buffer ahead, live latency, and
-dropped frames. These are browser-local diagnostics, not a telemetry backend.
+dropped frames. These are browser-local diagnostics, not a telemetry backend;
+when launched with `?telemetry=1` for automated validation (`run-shaka-session.py`),
+`player.js` also records per-segment timing, buffer, stall, playback-freeze,
+and frame-quality telemetry into `window.__shakaTelemetry`.
 
 In automatic mode, Shaka estimates sustainable throughput from media requests
 and selects a representation that should fit the measured path. Changing an
