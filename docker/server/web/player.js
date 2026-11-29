@@ -81,6 +81,31 @@ function createTelemetryRecorder() {
   const usedPerfEntries = new Set();
   const segments = [];
   const manifestEvents = [];
+  // durate EXTINF della playlist audio (indice del segmento -> secondi): con AAC le durate alternano e decidono
+  // quando la regola di Shaka MAX_RUN_AHEAD_SEGMENTS_ lascia l'audio due segmenti avanti al video
+  const audioSegDur = new Map();
+
+  function recordAudioPlaylist(data) {
+    try {
+      const text = new TextDecoder().decode(data);
+      let dur = null;
+      for (const line of text.split('\n')) {
+        const s = line.trim();
+        if (s.startsWith('#EXTINF:')) {
+          dur = parseFloat(s.slice(8));
+          continue;
+        }
+        if (dur !== null && s && !s.startsWith('#')) {
+          const m = s.match(/(\d+)\.(m4s|ts|mp4)(\?|$)/);
+          if (m && Number.isFinite(dur)) audioSegDur.set(Number(m[1]), dur);
+          dur = null;
+        }
+      }
+      while (audioSegDur.size > 400) audioSegDur.delete(audioSegDur.keys().next().value);
+    } catch (e) {
+      // telemetria opzionale: una playlist illeggibile non deve interrompere la sessione
+    }
+  }
   const stallEvents = [];
   const errors = [];
   // Eventi del player per validare il modello di replay (Mos_NN causal_inference_2, Workstream B2):
@@ -414,6 +439,7 @@ function createTelemetryRecorder() {
           upstream_latency_sec: upstreamSec,
           uri,
         });
+        if (uri.includes('/audio/') && uri.includes('.m3u8') && response.data) recordAudioPlaylist(response.data);
         return;
       }
 
@@ -655,6 +681,9 @@ function createTelemetryRecorder() {
       audio_segments: audioSegments,
       frame_gaps: frameGaps,
       manifest_events: manifestEvents,
+      audio_playlist: Array.from(audioSegDur.entries())
+        .sort((x, y) => x[0] - y[0])
+        .map(([index, d]) => ({ index, duration_sec: d })),
       errors,
     };
   }
