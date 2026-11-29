@@ -60,6 +60,13 @@ function createTelemetryRecorder() {
   const manifestEvents = [];
   const stallEvents = [];
   const errors = [];
+  // Eventi del player per validare il modello di replay (Mos_NN causal_inference_2, Workstream B2):
+  // richieste abbandonate (StreamingEngine.makeAbortDecision_), decisioni ABR con la stima di banda,
+  // segmenti audio (pipeline parallela) e posizione di avvio nel primo segmento.
+  const failedRequests = [];
+  const abrDecisions = [];
+  const audioSegments = [];
+  let playStartMediaSec = null;
   const pendingBindQueue = [];
   let playbackStarted = false;
   let startupTimeSec = null;
@@ -256,6 +263,7 @@ function createTelemetryRecorder() {
     if (!playbackStarted) {
       playbackStarted = true;
       startupTimeSec = (performance.now() - anchorPerfMs) / 1000;
+      playStartMediaSec = Number.isFinite(video.currentTime) ? video.currentTime : null;
     }
     closeStall('playing');
   });
@@ -267,6 +275,33 @@ function createTelemetryRecorder() {
     shakaPlayer.addEventListener('buffering', (ev) => {
       if (ev.buffering) beginStall('shaka_buffering');
       else closeStall('shaka_buffering_end');
+    });
+    shakaPlayer.addEventListener('downloadfailed', (ev) => {
+      const uri = ev.request?.uris?.[0] || '';
+      const queue = inFlight.get(uri);
+      const meta = queue && queue.length ? queue.shift() : null;
+      if (queue && queue.length === 0) inFlight.delete(uri);
+      const kind = meta ? meta.kind : 'other';
+      if (kind === 'video_segment') activeVideoDownloads = Math.max(0, activeVideoDownloads - 1);
+      failedRequests.push({
+        uri,
+        kind,
+        aborted: Boolean(ev.aborted),
+        request_perf_ms: meta ? meta.reqPerfMs : null,
+        fail_perf_ms: performance.now(),
+        bitrate_bps: meta && kind === 'video_segment' ? resolveVariantBitrate(uri, meta.context) : null,
+        http_status: ev.httpResponseCode ?? null,
+      });
+    });
+    shakaPlayer.addEventListener('adaptation', (ev) => {
+      const stats = shakaPlayer.getStats();
+      abrDecisions.push({
+        t_perf_ms: performance.now(),
+        new_bandwidth_bps: ev.newTrack?.bandwidth ?? null,
+        old_bandwidth_bps: ev.oldTrack?.bandwidth ?? null,
+        estimated_bandwidth_bps: Number.isFinite(stats.estimatedBandwidth) ? stats.estimatedBandwidth : null,
+        buffer_ahead_sec: getBufferAhead(),
+      });
     });
     shakaPlayer.addEventListener('error', (ev) => {
       errors.push({
@@ -338,6 +373,17 @@ function createTelemetryRecorder() {
         return;
       }
 
+      if (meta.kind === 'audio_segment') {
+        audioSegments.push({
+          uri,
+          request_perf_ms: meta.reqPerfMs,
+          response_perf_ms: respPerfMs,
+          bytes,
+          total_sec: totalSec,
+          buffer_at_request_sec: meta.bufferAtReq,
+        });
+        return;
+      }
       if (meta.kind !== 'video_segment') return;
       activeVideoDownloads = Math.max(0, activeVideoDownloads - 1);
 
@@ -444,6 +490,7 @@ function createTelemetryRecorder() {
         media_delta_sec: dtMediaSec,
         playback_freeze_sec: playbackFreezeSec,
         segment_duration_sec: segDur,
+        media_start_sec: segCtx && Number.isFinite(segCtx.startTime) ? segCtx.startTime : null,
         live_wait_sec: 0,
         cache_status: cacheStatus,
         upstream_latency_sec: upstreamSec,
@@ -526,6 +573,7 @@ function createTelemetryRecorder() {
       dump_epoch_ms: Date.now(),
       dump_perf_ms: performance.now(),
       startup_time_sec: startupTimeSec,
+      play_start_media_sec: playStartMediaSec,
       censored_tail_stall_sec: censoredTailSec,
       ladder_bps: ladderBps,
       variant_tracks: tracks.map((t) => ({
@@ -548,6 +596,9 @@ function createTelemetryRecorder() {
       },
       segments: cleanSegs,
       stall_events: cleanStalls,
+      failed_requests: failedRequests,
+      abr_decisions: abrDecisions,
+      audio_segments: audioSegments,
       manifest_events: manifestEvents,
       errors,
     };
