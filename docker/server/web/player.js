@@ -114,6 +114,58 @@ function createTelemetryRecorder() {
   const failedRequests = [];
   const abrDecisions = [];
   const audioSegments = [];
+  // Campioni dello stimatore di banda (SimpleAbrManager.segmentDownloaded: eventi di progresso di ogni richiesta di
+  // segmento, audio e video) e valutazioni ABR (chooseVariant, anche senza cambio): ordine e fase reali per validare
+  // l'emulazione dell'ABR nel modello di replay.
+  const abrSamples = [];
+  const abrEvaluations = [];
+  const ABR_LOG_MAX = 20000;
+  function instrumentAbr() {
+    try {
+      const proto = shaka.abr && shaka.abr.SimpleAbrManager && shaka.abr.SimpleAbrManager.prototype;
+      if (!proto || proto.__mosnnInstrumented) return;
+      const origSample = proto.segmentDownloaded;
+      const origChoose = proto.chooseVariant;
+      if (typeof origSample === 'function') {
+        proto.segmentDownloaded = function (deltaTimeMs, numBytes, allowSwitch, request, context) {
+          const res = origSample.apply(this, arguments);
+          if (abrSamples.length < ABR_LOG_MAX) {
+            let est = null;
+            try { est = this.getBandwidthEstimate(); } catch (e) { est = null; }
+            const uri = request && request.uris ? String(request.uris[0] || '') : '';
+            abrSamples.push({
+              t_perf_ms: performance.now(),
+              dt_ms: deltaTimeMs,
+              bytes: numBytes,
+              kind: /\/audio\//.test(uri) ? 'audio' : 'video',
+              uri,
+              allow_switch: Boolean(allowSwitch),
+              est_after_bps: Number.isFinite(est) ? est : null,
+            });
+          }
+          return res;
+        };
+      }
+      if (typeof origChoose === 'function') {
+        proto.chooseVariant = function () {
+          const res = origChoose.apply(this, arguments);
+          if (abrEvaluations.length < ABR_LOG_MAX) {
+            let est = null;
+            try { est = this.getBandwidthEstimate(); } catch (e) { est = null; }
+            abrEvaluations.push({
+              t_perf_ms: performance.now(),
+              est_bps: Number.isFinite(est) ? est : null,
+              chosen_bps: res && Number.isFinite(res.bandwidth) ? res.bandwidth : null,
+            });
+          }
+          return res;
+        };
+      }
+      proto.__mosnnInstrumented = true;
+    } catch (e) {
+      // telemetria opzionale: se l'ABR non e' strumentabile la sessione prosegue senza questi campi
+    }
+  }
   // Intervalli senza fotogrammi presentati (requestVideoFrameCallback) piu' lunghi di FRAME_GAP_MIN_SEC, con il salto
   // di tempo media: separano il video fermo con audio in riproduzione (senza 'waiting') dagli stalli DOM.
   const FRAME_GAP_MIN_SEC = 0.25;
@@ -678,6 +730,8 @@ function createTelemetryRecorder() {
       stall_events: cleanStalls,
       failed_requests: failedRequests,
       abr_decisions: abrDecisions,
+      abr_samples: abrSamples,
+      abr_evaluations: abrEvaluations,
       audio_segments: audioSegments,
       frame_gaps: frameGaps,
       manifest_events: manifestEvents,
@@ -690,6 +744,7 @@ function createTelemetryRecorder() {
 
   return {
     attachPlayer,
+    instrumentAbr,
     markStreamReady,
     isReady,
     dump,
@@ -797,6 +852,7 @@ async function init() {
     protocol.value = reqProto;
   }
 
+  telemetryRecorder.instrumentAbr();
   player = new shaka.Player();
   await player.attach(video);
   telemetryRecorder.attachPlayer(player);
