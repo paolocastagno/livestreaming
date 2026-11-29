@@ -50,6 +50,29 @@ function getBufferAhead() {
   return ahead;
 }
 
+// Buffer per traccia (SourceBuffer audio e video separati, Shaka getBufferedInfo): video.buffered e' l'intersezione
+// delle tracce. Valore con segno: fine dell'ultimo intervallo iniziato entro la posizione corrente meno la posizione;
+// negativo = la riproduzione e' oltre la fine dei dati (es. rinvio dell'underflow video di Chromium con audio attivo).
+let telemetryShakaPlayer = null;
+function trackAhead(ranges) {
+  if (!Array.isArray(ranges) || ranges.length === 0) return null;
+  const t = video.currentTime;
+  let ahead = null;
+  for (const r of ranges) {
+    if (r && Number.isFinite(r.start) && Number.isFinite(r.end) && r.start <= t + 0.1) ahead = r.end - t;
+  }
+  return ahead;
+}
+function getTrackAhead() {
+  try {
+    const info = telemetryShakaPlayer ? telemetryShakaPlayer.getBufferedInfo() : null;
+    if (!info) return { audio: null, video: null };
+    return { audio: trackAhead(info.audio), video: trackAhead(info.video) };
+  } catch (_err) {
+    return { audio: null, video: null };
+  }
+}
+
 function createTelemetryRecorder() {
   const anchorEpochMs = Date.now();
   const anchorPerfMs = performance.now();
@@ -66,6 +89,12 @@ function createTelemetryRecorder() {
   const failedRequests = [];
   const abrDecisions = [];
   const audioSegments = [];
+  // Intervalli senza fotogrammi presentati (requestVideoFrameCallback) piu' lunghi di FRAME_GAP_MIN_SEC, con il salto
+  // di tempo media: separano il video fermo con audio in riproduzione (senza 'waiting') dagli stalli DOM.
+  const FRAME_GAP_MIN_SEC = 0.25;
+  const frameGaps = [];
+  let lastFrameNowMs = null;
+  let lastFrameMediaSec = null;
   let playStartMediaSec = null;
   const pendingBindQueue = [];
   let playbackStarted = false;
@@ -121,8 +150,22 @@ function createTelemetryRecorder() {
   }
 
   if (telemetryEnabled && typeof video.requestVideoFrameCallback === 'function') {
-    const onFrame = (_now, metadata) => {
+    const onFrame = (now, metadata) => {
       pendingRvfcFrames += 1;
+      const mediaSec = metadata && Number.isFinite(metadata.mediaTime) ? metadata.mediaTime : null;
+      if (lastFrameNowMs !== null && Number.isFinite(now)) {
+        const gapSec = (now - lastFrameNowMs) / 1000;
+        if (gapSec >= FRAME_GAP_MIN_SEC && playbackStarted) {
+          frameGaps.push({
+            start_s: (lastFrameNowMs - anchorPerfMs) / 1000,
+            end_s: (now - anchorPerfMs) / 1000,
+            gap_sec: gapSec,
+            media_advance_sec: mediaSec !== null && lastFrameMediaSec !== null ? mediaSec - lastFrameMediaSec : null,
+          });
+        }
+      }
+      if (Number.isFinite(now)) lastFrameNowMs = now;
+      if (mediaSec !== null) lastFrameMediaSec = mediaSec;
       if (metadata && Number.isFinite(metadata.processingDuration)) {
         pendingRvfcSec += Math.max(0, metadata.processingDuration);
       }
@@ -234,6 +277,8 @@ function createTelemetryRecorder() {
       _endPerfMs: endPerfMs,
       duration_sec: dt,
       buffer_at_onset_sec: openStall.bufferAtOnset,
+      audio_ahead_at_onset_sec: openStall.audioAheadAtOnset,
+      video_ahead_at_onset_sec: openStall.videoAheadAtOnset,
       decoder_likely: decoderLikely,
       reason,
     });
@@ -252,9 +297,12 @@ function createTelemetryRecorder() {
 
   function beginStall(reason) {
     if (!playbackStarted || openStall) return;
+    const tr = getTrackAhead();
     openStall = {
       startPerfMs: performance.now(),
       bufferAtOnset: getBufferAhead(),
+      audioAheadAtOnset: tr.audio,
+      videoAheadAtOnset: tr.video,
       reason,
     };
   }
@@ -272,6 +320,7 @@ function createTelemetryRecorder() {
   });
 
   function attachPlayer(shakaPlayer) {
+    telemetryShakaPlayer = shakaPlayer;
     shakaPlayer.addEventListener('buffering', (ev) => {
       if (ev.buffering) beginStall('shaka_buffering');
       else closeStall('shaka_buffering_end');
@@ -325,6 +374,7 @@ function createTelemetryRecorder() {
         reqPerfMs: performance.now(),
         reqEpochMs: Date.now(),
         bufferAtReq: getBufferAhead(),
+        trackAheadAtReq: getTrackAhead(),
         videoTime: video.currentTime,
         context,
       };
@@ -381,6 +431,8 @@ function createTelemetryRecorder() {
           bytes,
           total_sec: totalSec,
           buffer_at_request_sec: meta.bufferAtReq,
+          audio_ahead_at_request_sec: meta.trackAheadAtReq ? meta.trackAheadAtReq.audio : null,
+          video_ahead_at_request_sec: meta.trackAheadAtReq ? meta.trackAheadAtReq.video : null,
         });
         return;
       }
@@ -484,6 +536,8 @@ function createTelemetryRecorder() {
         resource_timing_ok: false,
         bitrate_bps: resolveVariantBitrate(uri, meta.context),
         buffer_at_request_sec: meta.bufferAtReq,
+        audio_ahead_at_request_sec: meta.trackAheadAtReq ? meta.trackAheadAtReq.audio : null,
+        video_ahead_at_request_sec: meta.trackAheadAtReq ? meta.trackAheadAtReq.video : null,
         stall_sec: chunkStall,
         decoder_stall_sec: chunkDecStall,
         wall_delta_sec: dtWallSec,
@@ -599,6 +653,7 @@ function createTelemetryRecorder() {
       failed_requests: failedRequests,
       abr_decisions: abrDecisions,
       audio_segments: audioSegments,
+      frame_gaps: frameGaps,
       manifest_events: manifestEvents,
       errors,
     };
