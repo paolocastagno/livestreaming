@@ -74,6 +74,15 @@ function getTrackAhead() {
 }
 
 function createTelemetryRecorder() {
+  if (!telemetryEnabled) {
+    return {
+      attachPlayer() {},
+      instrumentAbr() {},
+      markStreamReady() {},
+      isReady() { return false; },
+      dump() { return null; },
+    };
+  }
   const anchorEpochMs = Date.now();
   const anchorPerfMs = performance.now();
   const inFlight = new Map();
@@ -228,6 +237,10 @@ function createTelemetryRecorder() {
 
   if (telemetryEnabled && typeof video.requestVideoFrameCallback === 'function') {
     const onFrame = (now, metadata) => {
+      if (!playbackStarted) {
+        video.requestVideoFrameCallback(onFrame);
+        return;
+      }
       pendingRvfcFrames += 1;
       const mediaSec = metadata && Number.isFinite(metadata.mediaTime) ? metadata.mediaTime : null;
       if (lastFrameNowMs !== null && Number.isFinite(now)) {
@@ -359,7 +372,7 @@ function createTelemetryRecorder() {
       decoder_likely: decoderLikely,
       reason,
     });
-    if (dt > 0) {
+    if (dt > 0 && reason !== 'session_end') {
       if (segments.length > 1 && activeVideoDownloads === 0) {
         const last = segments[segments.length - 1];
         last.stall_sec += dt;
@@ -409,10 +422,15 @@ function createTelemetryRecorder() {
       if (queue && queue.length === 0) inFlight.delete(uri);
       const kind = meta ? meta.kind : 'other';
       if (kind === 'video_segment') activeVideoDownloads = Math.max(0, activeVideoDownloads - 1);
+      const errObj = ev.error || ev.detail || null;
+      const errCode = errObj && errObj.code !== undefined ? errObj.code : null;
+      const abortedCode = shaka?.util?.Error?.Code?.OPERATION_ABORTED ?? 7003;
+      const isAborted = Boolean(ev.aborted || errCode === abortedCode || errCode === 7003);
       failedRequests.push({
         uri,
         kind,
-        aborted: Boolean(ev.aborted),
+        aborted: isAborted,
+        error_code: errCode,
         request_perf_ms: meta ? meta.reqPerfMs : null,
         fail_perf_ms: performance.now(),
         bitrate_bps: meta && kind === 'video_segment' ? resolveVariantBitrate(uri, meta.context) : null,
@@ -508,6 +526,7 @@ function createTelemetryRecorder() {
           response_perf_ms: respPerfMs,
           bytes,
           total_sec: totalSec,
+          after_ready: streamReady,
           buffer_at_request_sec: meta.bufferAtReq,
           audio_ahead_at_request_sec: meta.trackAheadAtReq ? meta.trackAheadAtReq.audio : null,
           video_ahead_at_request_sec: meta.trackAheadAtReq ? meta.trackAheadAtReq.video : null,
@@ -752,7 +771,9 @@ function createTelemetryRecorder() {
 }
 
 const telemetryRecorder = createTelemetryRecorder();
-window.__shakaTelemetry = telemetryRecorder;
+if (telemetryEnabled) {
+  window.__shakaTelemetry = telemetryRecorder;
+}
 
 function populateQualities() {
   const selected = quality.value;
@@ -771,7 +792,7 @@ function populateQualities() {
 }
 
 function configureFromQueryParams() {
-  const allowDroppedFramesBan = parseBoolParam('droppedFramesAbr', false);
+  const allowDroppedFramesBan = parseBoolParam('droppedFramesAbr', !telemetryEnabled);
   const abrCfg = {
     enabled: true,
     useNetworkInformation: parseBoolParam('useNetworkInfo', false),
@@ -787,7 +808,7 @@ function configureFromQueryParams() {
   };
   const streamingCfg = {
     bufferingGoal: parseNumParam('bufferingGoal', 10),
-    rebufferingGoal: parseNumParam('rebufferingGoal', 0),
+    rebufferingGoal: parseNumParam('rebufferingGoal', telemetryEnabled ? 0 : 2),
   };
   player.configure({ abr: abrCfg, streaming: streamingCfg });
 }

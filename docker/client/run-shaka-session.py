@@ -172,6 +172,11 @@ def _wait_cdp_ws_url(port: int, timeout_sec: float = 20.0) -> str:
     raise TimeoutError(f"Timed out waiting for Chromium CDP target on port {port}")
 
 
+def _kill_chromium() -> None:
+    for name in ("chromium", "chrome"):
+        subprocess.run(["pkill", "-9", "-x", name], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--url", required=True)
@@ -182,7 +187,7 @@ def main() -> None:
     args = ap.parse_args()
 
     # Stop any existing Chromium (e.g. idle noVNC session) so only one player uses CPU/bandwidth.
-    subprocess.run(["pkill", "-9", "-f", "chromium"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    _kill_chromium()
     time.sleep(0.5)
     _ensure_xvfb()
 
@@ -242,7 +247,7 @@ def main() -> None:
             proc.wait(timeout=4.0)
         except subprocess.TimeoutExpired:
             proc.kill()
-        subprocess.run(["pkill", "-9", "-f", "chromium"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        _kill_chromium()
         shutil.rmtree(profile_dir, ignore_errors=True)
 
 

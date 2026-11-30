@@ -3,3 +3,4 @@ media/generated/*
 .runtime/
 results/
 .DS_Store
+/docker/client/__pycache__
