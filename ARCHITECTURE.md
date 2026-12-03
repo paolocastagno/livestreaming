@@ -396,7 +396,7 @@ runs:
 - Chromium;
 - Xvfb, Fluxbox, x11vnc, and noVNC for a browser visible from the host;
 - Shaka Player 5.2.9, served through the CDN;
-- a small nginx reverse proxy (`HTTP/1.1` with upstream `keepalive` toward `10.0.3.2` so proxied streams share `1xRTT` TTFB and realistic persistent-TCP congestion control) used by host and LAN browsers and headless probes;
+- a small nginx reverse proxy (`HTTP/1.1` with upstream `keepalive` toward `10.0.3.2` so proxied streams share `1xRTT` TTFB and realistic persistent-TCP congestion control; `./labctl.sh client-proxy close` selects `nginx.close.conf`, one connection per request) used by host and LAN browsers and headless probes;
 - the end-to-end validation script and headless CDP runner (`run-shaka-session.py`, hot-deployable alongside `player.js` via `./labctl.sh shaka-deploy`, paired with `./labctl.sh rum-client` for per-session eBPF cgroup resource sampling).
 
 Shaka Player supports both manifests through relative URLs:

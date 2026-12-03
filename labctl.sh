@@ -630,6 +630,10 @@ Usage: ./labctl.sh COMMAND [ARGS]
   status                       Show Kathara device status and topology
   check                        Validate every player path in the scenario
   profile NAME [TARGET]        Apply an access profile to all or one household
+  client-proxy [keepalive|close|status] [TARGET]
+                               Client nginx proxy toward the CDN: keep-alive
+                               (image default) or one connection per request;
+                               'up' always starts with keep-alive
   traffic PRESET [TARGET]      Control cross traffic for all or one household
   traffic DIR RATE [TARGET]    Start custom download, upload, or both traffic
   traffic hls N [ABR] [dash|hls] [bypass] [TARGET]
@@ -764,6 +768,40 @@ case "${1:-help}" in
       fi
       write_client_state "${CLIENT_DEVICES[$index]}" profile "${2}"
       echo "${ISP_DEVICES[$index]} profile '${2}': down=${args[0]} up=${args[1]} delay=${args[2]}/direction loss=${args[3]}"
+    done
+    ;;
+  client-proxy)
+    need_docker
+    load_scenario "$(active_scenario)"
+    proxy_mode=${2:-status}
+    case "$proxy_mode" in
+      keepalive) proxy_conf=nginx.conf ;;
+      close)     proxy_conf=nginx.close.conf ;;
+      status)    proxy_conf= ;;
+      *) echo "Usage: ./labctl.sh client-proxy [keepalive|close|status] [TARGET]" >&2; exit 2 ;;
+    esac
+    select_households "${3:-all}"
+    for index in "${SELECTED_INDEXES[@]}"; do
+      client=${CLIENT_DEVICES[$index]}
+      cid=$(client_container_id "$client")
+      if [[ -n "$proxy_conf" ]]; then
+        # validate the new file before replacing the active one, then reload: idle upstream
+        # connections of the old workers close, new requests follow the selected mode
+        docker cp "$PROJECT_DIR/docker/client/$proxy_conf" "$cid:/etc/nginx/nginx.conf.labctl"
+        docker exec "$cid" sh -c 'nginx -t -q -c /etc/nginx/nginx.conf.labctl \
+          && mv /etc/nginx/nginx.conf.labctl /etc/nginx/nginx.conf && nginx -s reload' || {
+          echo "$client: client proxy '$proxy_mode' not applied" >&2
+          exit 1
+        }
+        write_client_state "$client" proxy "$proxy_mode"
+      fi
+      active=$(docker exec "$cid" sh -c \
+        "sed 's/#.*//' /etc/nginx/nginx.conf | grep -Eq '^[[:space:]]*keepalive[[:space:]]+[0-9]+[[:space:]]*;' && echo keepalive || echo close")
+      echo "$client CLIENT_PROXY=$active"
+      [[ -z "$proxy_conf" || "$active" == "$proxy_mode" ]] || {
+        echo "$client: client proxy is '$active' after selecting '$proxy_mode'" >&2
+        exit 1
+      }
     done
     ;;
   traffic)
